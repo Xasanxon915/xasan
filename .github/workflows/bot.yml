@@ -1,0 +1,43 @@
+name: yangilik-bot
+
+on:
+  schedule:
+    - cron: "7,22,37,52 * * * *"   # har 15 daqiqada yangiliklar
+    - cron: "0 5 * * 0"            # yakshanba 10:00 (Toshkent) so'rovnoma
+  workflow_dispatch:
+    inputs:
+      command:
+        description: "news yoki poll"
+        default: "news"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: yangilik-bot-${{ github.event.schedule == '0 5 * * 0' && 'poll' || 'news' }}
+
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Botni ishga tushirish
+        env:
+          BOT_TOKEN: ${{ secrets.BOT_TOKEN }}
+          CHANNEL_ID: ${{ secrets.CHANNEL_ID }}
+          COMMAND: ${{ github.event.schedule == '0 5 * * 0' && 'poll' || inputs.command || 'news' }}
+        run: python bot.py "$COMMAND"
+      - name: Yuborilgan xabarlarni eslab qolish
+        if: always()
+        run: |
+          [ -f seen.json ] || exit 0
+          git config user.name "news-bot"
+          git config user.email "news-bot@users.noreply.github.com"
+          git add seen.json
+          git diff --cached --quiet && exit 0
+          git commit -m "holat yangilandi"
+          git pull --rebase
+          git push
