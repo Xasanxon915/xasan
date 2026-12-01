@@ -9,6 +9,7 @@ Kerakli o'zgaruvchilar: BOT_TOKEN, CHANNEL_ID (masalan @mening_kanalim)
 import html
 import json
 import os
+import re
 import sys
 import time
 import urllib.error
@@ -41,7 +42,41 @@ POLL_OPTIONS = [
     "Salomatlik",
     "Ob-havo va ekologiya",
 ]
+# Har bir post oxiridagi yozuv
+FOOTER = "🔥 Eng tezkor xabarlar kanali 👇"
+SUMMARY_LIMIT = 500
 # --------------------------------------------
+
+NEW_ALPHABET = {"Ö": "O‘", "ö": "o‘", "Ğ": "G‘", "ğ": "g‘",
+                "Ş": "Sh", "ş": "sh", "Ç": "Ch", "ç": "ch"}
+
+
+def modern(text):
+    """Yangi alifbo harflarini odatdagilariga almashtiradi."""
+    return text.translate(str.maketrans(NEW_ALPHABET))
+
+
+def clean(text):
+    """HTML teglarini olib tashlaydi va odatdagi lotin alifbosiga o'giradi."""
+    text = html.unescape(re.sub(r"<[^>]+>", " ", text))
+    return " ".join(modern(text).split())
+
+
+def format_post(item, channel):
+    summary = item["summary"]
+    if len(summary) > SUMMARY_LIMIT:
+        summary = summary[:SUMMARY_LIMIT].rsplit(" ", 1)[0] + "…"
+    tags = "#Tezkor"
+    tag = re.sub(r"\W+", "_", item["category"]).strip("_")
+    if tag:
+        tags += f" #{tag}"
+    parts = [tags, f"🔥 <b>{html.escape(item['title'].upper())}</b>"]
+    if summary:
+        parts.append(html.escape(summary))
+    parts.append(f"<a href=\"{html.escape(item['link'])}\">Batafsil — {item['source']}</a>")
+    if channel.startswith("@"):
+        parts.append(f"<b>{FOOTER}</b>\nhttps://t.me/{channel[1:]}")
+    return "\n\n".join(parts)
 
 
 def telegram(method, payload):
@@ -78,6 +113,7 @@ def parse_feed(source, data):
         if node.tag.split("}")[-1] not in ("item", "entry"):
             continue
         title, link, date, categories = "", "", 0.0, set()
+        summary, category = "", ""
         for child in node:
             tag = child.tag.split("}")[-1]
             text = (child.text or "").strip()
@@ -88,9 +124,14 @@ def parse_feed(source, data):
             elif tag in ("pubDate", "published", "updated") and not date:
                 date = parse_date(text)
             elif tag == "category":
-                categories.add((text or child.get("term", "")).lower())
+                name = text or child.get("term", "")
+                categories.add(name.lower())
+                category = category or clean(name)
+            elif tag in ("description", "summary"):
+                summary = clean(text)
         if title and link:
-            items.append({"source": source, "title": title, "link": link,
+            items.append({"source": source, "title": modern(title), "link": link,
+                          "summary": summary, "category": category,
                           "date": date, "skip": bool(categories & SKIP_CATEGORIES)})
     return items
 
@@ -149,10 +190,15 @@ def post_news():
     save_state(state)
     sent = 0
     for item in queue[:MAX_PER_RUN]:  # qolganlari keyingi safar chiqadi
-        text = (f"📰 <b>{html.escape(item['title'])}</b>\n\n"
-                f"<a href=\"{html.escape(item['link'])}\">Batafsil — {item['source']}</a>")
-        telegram("sendMessage", {"chat_id": os.environ["CHANNEL_ID"].strip(),
-                                 "text": text, "parse_mode": "HTML"})
+        channel = os.environ["CHANNEL_ID"].strip()
+        telegram("sendMessage", {
+            "chat_id": channel,
+            "text": format_post(item, channel),
+            "parse_mode": "HTML",
+            # katta rasm matn tepasida chiqadi
+            "link_preview_options": {"url": item["link"], "prefer_large_media": True,
+                                     "show_above_text": True},
+        })
         state["seen"].append(item["link"])
         save_state(state)
         sent += 1
